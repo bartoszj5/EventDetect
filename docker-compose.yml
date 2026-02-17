@@ -1,0 +1,112 @@
+services:
+  db:
+    image: postgres:15
+    container_name: eventdetect_db
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-eventdetect}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    networks:
+      - eventdetect_network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: eventdetect_backend
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-eventdetect}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-}
+      JWT_SECRET_FILE: /app/secrets/jwt_secret.key
+      INITIAL_ADMIN_USERNAME: ${INITIAL_ADMIN_USERNAME:-}
+      INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:5173}
+      SMTP_SERVER: ${SMTP_SERVER:-smtp.gmail.com}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      FROM_EMAIL: ${FROM_EMAIL:-}
+      TO_EMAIL: ${TO_EMAIL:-}
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - eventdetect_network
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          'python -c "import urllib.request; urllib.request.urlopen(''http://localhost:8000/health'')" || exit 1',
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  ai_processor:
+    build:
+      context: ./ai_processor
+      dockerfile: Dockerfile
+    image: projekt-inzynierka-ai_processor
+    pull_policy: build
+    container_name: eventdetect_processor_bootstrap
+    command: ["python", "-c", "print('AI processor image prepared')"]
+    restart: "no"
+    networks:
+      - eventdetect_network
+
+  ai_scheduler:
+    build:
+      context: ./ai_scheduler
+      dockerfile: Dockerfile
+    container_name: eventdetect_ai_scheduler
+    environment:
+      SCHEDULER_CHECK_INTERVAL: ${SCHEDULER_CHECK_INTERVAL:-30}
+      AI_PROCESSOR_IMAGE: projekt-inzynierka-ai_processor
+      BACKEND_URL: http://backend:8000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-eventdetect}
+      YOLO_MODEL_PATH: ${YOLO_MODEL_PATH:-yolov8n.pt}
+    depends_on:
+      backend:
+        condition: service_healthy
+      ai_processor:
+        condition: service_completed_successfully
+    networks:
+      - eventdetect_network
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: eventdetect_frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+    networks:
+      - eventdetect_network
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+    driver: local
+
+networks:
+  eventdetect_network:
+    driver: bridge
